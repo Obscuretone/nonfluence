@@ -1,4 +1,5 @@
 import asyncio
+import json
 import stat
 import unittest
 from pathlib import Path
@@ -56,3 +57,50 @@ class UnixMCPTests(unittest.IsolatedAsyncioTestCase):
             folder.chmod(0o755)
             with self.assertRaises(PermissionError):
                 await serve_unix(None, folder / "mcp.sock")
+
+    async def test_rejects_excess_connections_and_reclaims_an_idle_slot(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            store = Store(folder / "pages.sqlite", "personal", write=True)
+            socket = folder / "mcp.sock"
+            service = asyncio.create_task(
+                serve_unix(make_server(store, None), socket, max_connections=1, idle_timeout=0.5),
+            )
+            writers = []
+            initialize = {
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26", "capabilities": {},
+                    "clientInfo": {"name": "connection-limit-test", "version": "1"},
+                },
+            }
+
+            async def connect():
+                reader, writer = await asyncio.open_unix_connection(socket)
+                writers.append(writer)
+                return reader, writer
+
+            async def initialize_session(reader, writer):
+                writer.write(json.dumps(initialize).encode() + b"\n")
+                await writer.drain()
+                self.assertIn("result", json.loads(await reader.readline()))
+
+            try:
+                async with asyncio.timeout(5):
+                    while not socket.exists():
+                        if service.done():
+                            service.result()
+                        await asyncio.sleep(0.01)
+                    held, held_writer = await connect()
+                    await initialize_session(held, held_writer)
+                    refused, _ = await connect()
+                    self.assertEqual(await refused.read(), b"")
+                    self.assertEqual(await held.read(), b"")
+                    next_reader, next_writer = await connect()
+                    await initialize_session(next_reader, next_writer)
+            finally:
+                for writer in writers:
+                    writer.close()
+                await asyncio.gather(*(writer.wait_closed() for writer in writers), return_exceptions=True)
+                service.cancel()
+                await asyncio.gather(service, return_exceptions=True)
