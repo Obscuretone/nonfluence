@@ -1,0 +1,27 @@
+[Unit]
+Description=Nonfluence scoped HTTPS MCP backend
+After=mariadb.service
+
+[Service]
+Type=simple
+User=nonfluence
+Group=www-data
+SupplementaryGroups=nonfluence
+WorkingDirectory=/srv/nonfluence/mcp-https
+Environment=PYTHONDONTWRITEBYTECODE=1
+RuntimeDirectory=nonfluence-mcp-https
+RuntimeDirectoryMode=0750
+UMask=0027
+ExecStart=/srv/nonfluence/venv/bin/python -m nonfluence.mcp_http --host docs.obscuretone.com --mariadb-config /var/lib/nonfluence/mariadb.json --socket /run/nonfluence-mcp-https/http.sock --credentials /var/lib/nonfluence/mcp-credentials.json --nira-hq-token-file /var/lib/nonfluence/nira-hq-read.token
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+MemoryHigh=96M
+MemoryMax=160M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target
