@@ -6,6 +6,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from .references import classify, resolve
+from .search import search_workspace
 from .store import Invalid, page_id
 
 
@@ -20,8 +21,8 @@ def make_server(store, nira, *, nira_hq=None):
 
     @mcp.tool(annotations=read_only, structured_output=True)
     def search_pages(query: str, limit: int = 20) -> dict[str, Any]:
-        """Find pages in this space by words in their titles and Markdown."""
-        return {"pages": store.search(query, limit)}
+        """Find pages and Nira records linked from this space by title, key or stable URL."""
+        return search_workspace(store, nira_hq, query, limit)
 
     @mcp.tool(annotations=read_only, structured_output=True)
     def list_pages() -> dict[str, Any]:
