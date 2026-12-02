@@ -49,7 +49,7 @@ async function api(path, { method = "GET", body, signal } = {}) {
   return data;
 }
 
-function pageTree(matches) {
+function pageTree(matches, records = []) {
   const children = new Map();
   for (const item of pages) {
     const siblings = children.get(item.parent_id) || [];
@@ -62,8 +62,9 @@ function pageTree(matches) {
     const ul = element("ul", undefined, "tree");
     for (const item of items) {
       const li = element("li");
-      const link = pageLink(item);
-      if (page?.id === item.id) link.setAttribute("aria-current", "page");
+      const link = item.url ? element("a", item.key + " · " + item.title) : pageLink(item);
+      if (item.url) link.href = item.url;
+      else if (page?.id === item.id) link.setAttribute("aria-current", "page");
       const row = element("div", undefined, "tree-row");
       li.append(row);
       if (matches) {
@@ -110,7 +111,7 @@ function pageTree(matches) {
     return flat;
   }
 
-  $("page-tree").replaceChildren(list(matches || children.get(null) || [], 1));
+  $("page-tree").replaceChildren(list(matches ? [...records, ...matches] : children.get(null) || [], 1));
 }
 
 async function search() {
@@ -128,10 +129,11 @@ async function search() {
   searchRequest = request;
   status.textContent = "Searching…";
   try {
-    const { pages: matches } = await api("/api/search?q=" + encodeURIComponent(query), { signal: request.signal });
+    const { pages: matches, records = [] } = await api("/api/search?q=" + encodeURIComponent(query), { signal: request.signal });
     if (request.signal.aborted) return;
-    pageTree(matches);
-    status.textContent = matches.length ? matches.length + (matches.length === 1 ? " result" : " results") : "No matching pages";
+    pageTree(matches, records);
+    const count = matches.length + records.length;
+    status.textContent = count ? count + (count === 1 ? " result" : " results") : "No results";
   } catch (error) {
     if (!request.signal.aborted) {
       status.textContent = error.message;

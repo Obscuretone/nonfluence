@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +49,35 @@ def validate_scope(space, classification):
 
 def timestamp():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+SEARCH_WORD = re.compile(r"[^\W_]+")
+MIN_SEARCH_PREFIX = 3
+
+
+def search_query(query, limit):
+    if not isinstance(query, str) or len(query) > 300:
+        raise Invalid("Search text must contain at most 300 characters.")
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise Invalid("Search limit must be between 1 and 50.")
+    literal = query.strip()
+    quoted_title = re.fullmatch(r'"([^"]+)"', literal)
+    if quoted_title:
+        literal = quoted_title[1].strip()
+    groups = []
+    prefix = None
+    for match in re.finditer(r'"([^"]*)"|([^"]+)', unicodedata.normalize("NFC", query)):
+        quoted = match[1] is not None
+        words = SEARCH_WORD.findall(match[1] if quoted else match[2])
+        if not words:
+            continue
+        if quoted:
+            groups.append(words)
+        else:
+            groups.extend([word] for word in words)
+        last_word = words[-1]
+        prefix = last_word if not quoted and len(last_word) >= MIN_SEARCH_PREFIX and not last_word.isdecimal() else None
+    return literal, groups, prefix
 
 
 SCHEMA = """
@@ -152,7 +182,7 @@ class Store:
             raise Missing("Page not found in this space.")
         return row
 
-    def _sources(self, db, kind, target, limit=None):
+    def _sources(self, db, kind, target, limit=None, *, offset=0):
         sql = """
             SELECT p.id, p.title, p.parent_id, p.revision, p.updated_at
             FROM page_references r JOIN pages p ON p.id = r.source_id
@@ -161,15 +191,28 @@ class Store:
         """
         params = (self.space, kind, target)
         if limit is not None:
-            sql += " LIMIT ?"
-            params += (limit,)
+            sql += " LIMIT ? OFFSET ?"
+            params += (limit, offset)
         return [dict(row) for row in db.execute(sql, params)]
 
-    def sources(self, kind, target, limit):
+    def sources(self, kind, target, limit, *, offset=0):
         with self.connect() as db:
             if kind == "page":
                 self._get(db, target)
-            return self._sources(db, kind, target, limit)
+            return self._sources(db, kind, target, limit, offset=offset)
+
+    def linked_nira_targets(self):
+        with self.connect() as db:
+            rows = db.execute(
+                """
+                SELECT DISTINCT r.kind, r.target_id
+                FROM pages p JOIN page_references r ON p.id = r.source_id
+                WHERE p.space = ? AND r.kind IN ('nira_hq_project', 'nira_hq_issue')
+                ORDER BY r.kind, r.target_id
+                """,
+                (self.space,),
+            )
+            return [(row["kind"], row["target_id"]) for row in rows]
 
     def list_pages(self):
         with self.connect() as db:
@@ -219,23 +262,22 @@ class Store:
         return dict(row)
 
     def search(self, query, limit=20):
-        if not isinstance(query, str) or len(query) > 300:
-            raise Invalid("Search text must contain at most 300 characters.")
-        if type(limit) is not int or not 1 <= limit <= 50:
-            raise Invalid("Search limit must be between 1 and 50.")
-        terms = re.findall(r"[^\W_]+", query)
-        if not terms:
+        literal, groups, prefix = search_query(query, limit)
+        if not groups:
             return []
-        match = " AND ".join(f'"{term}"' for term in terms)
+        match = " AND ".join('"' + " ".join(words) + '"' for words in groups)
+        if prefix:
+            match += "*"
         with self.connect() as db:
             rows = db.execute(
                 """
                 SELECT p.id, p.title, p.revision, snippet(page_search, 1, '', '', ' … ', 18) AS excerpt
                 FROM page_search JOIN pages p ON p.rowid = page_search.rowid
                 WHERE page_search MATCH ? AND p.space = ?
-                ORDER BY bm25(page_search, 4.0, 1.0), p.id LIMIT ?
+                ORDER BY (p.title COLLATE BINARY = ?) DESC,
+                         bm25(page_search, 4.0, 1.0), p.id LIMIT ?
                 """,
-                (match, self.space, limit),
+                (match, self.space, literal, limit),
             )
             return [dict(row) for row in rows]
 
