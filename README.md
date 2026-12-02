@@ -60,6 +60,8 @@ uv --directory /absolute/path/to/nonfluence run --locked python -m nonfluence --
 
 The server uses the [official MCP Python SDK v1](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x). It exposes `list_pages`, `search_pages`, `read_page`, `page_history`, and `find_backlinks` by default. Add `--write` after `mcp` to enable `create_page` and `update_page` in that space. Initialize the database with `seed` or `serve` before starting a read-only client.
 
+`find_backlinks` returns up to 50 pages per request in title and page-ID order. Use the same reference and limit with the returned `next_offset` while `has_more` is true.
+
 Updates use `expected_revision` from a preceding read. A concurrent edit returns a conflict. For a retried creation, reuse the same optional `request_id` UUID and matching inputs. Tool callers cannot supply a space override. The browser and MCP can use the same database and space, so a saved page is visible from either entry point.
 
 For the hosted personal workspace, `deploy/nonfluence-mcp.service` runs one MCP worker on a private Unix socket. The SSH client's remote command can attach that socket to its existing stdio transport.
