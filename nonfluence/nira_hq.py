@@ -3,14 +3,20 @@
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
+from time import monotonic
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
 from .references import nira_hq_url
 from .store import Invalid, Missing
+
+
+PROJECT_KEY = re.compile(r"[A-Z][A-Z0-9_]{1,15}")
+ISSUE_KEY = re.compile(PROJECT_KEY.pattern + r"-[1-9][0-9]{0,17}")
 
 
 class DenyRedirects(HTTPRedirectHandler):
@@ -34,8 +40,8 @@ class ReadOnlyNiraHQ:
             ref = str(UUID(reference))
         except ValueError:
             ref = reference.upper()
-            pattern = r'[A-Z][A-Z0-9_]{1,15}' + (r'-[1-9][0-9]{0,17}' if kind == 'issues' else '')
-            if not re.fullmatch(pattern, ref):
+            pattern = ISSUE_KEY if kind == "issues" else PROJECT_KEY
+            if not pattern.fullmatch(ref):
                 raise Invalid('Use a Nira key or stable UUID.') from None
         request = Request(f'{self.base_url}/api/{kind}/{quote(ref, safe="")}', headers=self._headers)
         try:
@@ -56,6 +62,44 @@ class ReadOnlyNiraHQ:
 
     def issue(self, reference):
         return self._record('issues', reference)
+
+    @lru_cache(maxsize=32)
+    def _summaries(self, links, cache_window):
+        params = [(kind.removeprefix("nira_hq_"), target) for kind, target in links]
+        request = Request(f"{self.base_url}/api/record-summaries?{urlencode(params)}", headers=self._headers)
+        try:
+            with self._opener.open(request, timeout=2) as response:
+                payload = json.loads(response.read(131073))
+        except (URLError, OSError, ValueError):
+            return ()
+        if not isinstance(payload, dict):
+            return ()
+        summaries = {}
+        requested = set(links)
+        for kind in ("project", "issue"):
+            records = payload.get(f"{kind}s")
+            if not isinstance(records, list):
+                continue
+            for record in records:
+                if not isinstance(record, dict) or not all(
+                    isinstance(record.get(field), str) for field in ("id", "key", "title", "type")
+                ):
+                    continue
+                key = (f"nira_hq_{kind}", record["id"])
+                if key in requested:
+                    summaries[key] = record
+        return tuple(summaries.items())
+
+    def summaries(self, links):
+        if not links:
+            return {}
+        cache_window = int(monotonic() // 30)
+        batches = [tuple(links[start:start + 100]) for start in range(0, len(links), 100)]
+        if len(batches) == 1:
+            return dict(self._summaries(batches[0], cache_window))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = pool.map(lambda batch: self._summaries(batch, cache_window), batches)
+            return {key: record for batch in results for key, record in batch}
 
     def resolve_many(self, references):
         def resolve(reference):

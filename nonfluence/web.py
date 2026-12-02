@@ -4,6 +4,7 @@ from flask import Flask, abort, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
 from .references import render, resolve
+from .search import search_workspace
 from .store import Conflict, Invalid, Missing, page_fields
 
 
@@ -99,7 +100,7 @@ def create_app(
 
     @app.get("/api/search")
     def search():
-        return jsonify(pages=store.search(request.args.get("q", "")))
+        return jsonify(search_workspace(store, nira_hq, request.args.get("q", "")))
 
     @app.get("/api/pages/<target>")
     def page(target):

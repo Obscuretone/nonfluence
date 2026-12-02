@@ -6,12 +6,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 from uuid import uuid4
 
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from nonfluence.__main__ import DEMO, GUIDE, RUNBOOK
+from nonfluence.mcp_server import make_server
 from nonfluence.nira import ReadOnlyNira
 from nonfluence.references import FixtureNira, references, render, resolve
 from nonfluence.store import Conflict, Invalid, Missing, Store
@@ -99,6 +101,97 @@ class NonfluenceTests(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 db.execute("DELETE FROM pages")
 
+    def test_exact_title_search_ranks_ahead_of_repeated_matches(self):
+        target = self.store.create("Incident recovery", "How to restore service.")
+        other = self.store.create("Incident recovery incident recovery", "Incident recovery " * 6)
+        Store(self.path, "private", write=True).create("Incident recovery", "Other workspace")
+
+        ranked = self.store.search(" Incident recovery ", limit=2)
+        self.assertEqual([result["id"] for result in ranked], [target["id"], other["id"]])
+        self.assertEqual(self.store.search("Incident recovery", limit=1)[0]["id"], target["id"])
+        response = create_app(self.store, None).test_client().get(
+            "/api/search", query_string={"q": "Incident recovery"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["pages"][0]["id"], target["id"])
+
+    def test_quoted_search_requires_adjacent_words_and_returns_excerpt(self):
+        title_hit = self.store.create("Incident recovery", "How to restore service.")
+        body_hit = self.store.create("Restore process", "The incident recovery steps use the backup.")
+        loose_hit = self.store.create("Incident and recovery", "Use recovery after an incident.")
+        Store(self.path, "private", write=True).create("Private", "Incident recovery")
+
+        ranked = self.store.search('"Incident recovery"')
+        self.assertEqual([hit["id"] for hit in ranked], [title_hit["id"], body_hit["id"]])
+        self.assertIn("incident recovery steps", ranked[1]["excerpt"])
+        self.assertEqual(self.store.search('"incident recovery" backup')[0]["id"], body_hit["id"])
+        self.assertIn(loose_hit["id"], [hit["id"] for hit in self.store.search("incident recovery")])
+
+    def test_search_matches_only_final_unquoted_word_as_prefix(self):
+        title = self.store.create("Shared recovery", "A plan for restoring the service.")
+        body = self.store.create("Operations", "The shared recoverability procedure is kept here.")
+        self.store.create("Shared 1420", "A numbered record.")
+        Store(self.path, "private", write=True).create("Shared recovery", "Other workspace.")
+
+        ranked = self.store.search("shared recov")
+        self.assertCountEqual([hit["id"] for hit in ranked], [title["id"], body["id"]])
+        self.assertIn("recoverability procedure", next(hit["excerpt"] for hit in ranked if hit["id"] == body["id"]))
+        self.assertEqual(self.store.search('shared "recov"'), [])
+        self.assertEqual(self.store.search("sha recovery"), [])
+        self.assertEqual(self.store.search("shared 142"), [])
+
+    def test_search_links_only_nira_records_referenced_from_current_space(self):
+        base = "https://tracker.example.test"
+        personal = Store(self.path, "personal", write=True, nira_url=base)
+        other = Store(self.path, "company", write=True, nira_url=base)
+        epic_id, project_id, hidden_id = (str(uuid4()) for _ in range(3))
+        epic_url = f"{base}/browse/issue/{epic_id}"
+        project_url = f"{base}/browse/project/{project_id}"
+        hidden_url = f"{base}/browse/issue/{hidden_id}"
+        source = personal.create("Design notes", f"[LAB-7]({epic_url}) and [Lab]({project_url})")
+        other.create("Restricted", f"[LAB-8]({hidden_url})")
+        epic = {"state": "resolved", "stable_id": epic_id, "display_key": "LAB-7", "title": "Delivery", "type": "epic"}
+        project = {"state": "resolved", "stable_id": project_id, "display_key": "LAB", "title": "Lab", "type": "project"}
+        hidden = {"state": "resolved", "stable_id": hidden_id, "display_key": "LAB-8", "title": "Restricted", "type": "task"}
+        records = {("nira_hq_issue", "LAB-7"): epic, ("nira_hq_project", project_id): project,
+                   ("nira_hq_issue", "LAB-8"): hidden}
+        nira = Mock()
+        nira.resolve_many.side_effect = lambda keys: {key: records.get(key, {"state": "unavailable"}) for key in keys}
+        nira.summaries.return_value = {
+            ("nira_hq_issue", epic_id): {"id": epic_id, "key": "LAB-7", "title": "Delivery plan", "type": "epic"},
+            ("nira_hq_project", project_id): {"id": project_id, "key": "LAB", "title": "Delivery", "type": "project"},
+            ("nira_hq_issue", hidden_id): {"id": hidden_id, "key": "LAB-8", "title": "Delivery plan", "type": "task"},
+        }
+        client = create_app(personal, None, nira_hq=nira).test_client()
+
+        def search(query):
+            response = client.get("/api/search", query_string={"q": query})
+            self.assertEqual(response.status_code, 200)
+            return response.json
+
+        direct = search("lab-7")
+        self.assertEqual(direct["records"], [
+            {"id": epic_id, "key": "LAB-7", "title": "Delivery", "type": "epic", "url": epic_url},
+        ])
+        self.assertEqual(direct["pages"][0]["id"], source["id"])
+        self.assertEqual(search(project_url)["records"][0]["type"], "project")
+        self.assertNotIn("records", search("LAB-8"))
+        nira.resolve_many.reset_mock()
+        self.assertNotIn("records", search(hidden_url))
+        nira.resolve_many.assert_not_called()
+        _, mcp = asyncio.run(make_server(personal, None, nira_hq=nira).call_tool("search_pages", {"query": "lab-7"}))
+        self.assertEqual(mcp, direct)
+        by_title = search("delivery")
+        self.assertEqual([item["id"] for item in by_title["records"]], [project_id, epic_id])
+        self.assertEqual([item["id"] for item in search("LAB")["records"]], [project_id, epic_id])
+        self.assertEqual([item["id"] for item in search('"delivery plan"')["records"]], [epic_id])
+        self.assertNotIn(("nira_hq_issue", hidden_id), nira.summaries.call_args.args[0])
+        _, mcp = asyncio.run(make_server(personal, None, nira_hq=nira).call_tool("search_pages", {"query": "delivery"}))
+        self.assertEqual(mcp, by_title)
+        nira.resolve_many.side_effect = None
+        nira.resolve_many.return_value = {("nira_hq_issue", "LAB-7"): {"state": "unavailable"}}
+        self.assertEqual(search("LAB-7"), {"pages": direct["pages"]})
+
     def test_typed_references_follow_markdown_parsing(self):
         body = f"""
 [Guide *page*][guide] and [Duplicate](page:{GUIDE}).
@@ -177,7 +270,9 @@ class NonfluenceTests(unittest.TestCase):
         self.assertEqual(readonly.post("/api/pages", json={"title": "No", "markdown": ""}, headers=origin).status_code, 403)
 
     def test_real_stdio_mcp(self):
-        other = Store(self.path, "private", write=True).create("Secret title", "Never searchable")
+        link = "[Related issue](nira:NIRA-142)"
+        later = self.store.create("Zebra fixture", link)
+        other = Store(self.path, "private", write=True).create("Secret title", f"Never searchable. {link}")
 
         async def exercise():
             base = ["-B", "-m", "nonfluence", "--db", str(self.path), "--fixture-nira", "mcp"]
@@ -193,8 +288,27 @@ class NonfluenceTests(unittest.TestCase):
                     read = await session.call_tool("read_page", {"id": GUIDE})
                     self.assertFalse(read.isError, read.content)
                     self.assertEqual(read.structuredContent["references"][1]["status"], "In progress")
-                    related = await session.call_tool("find_backlinks", {"reference": "nira:NIRA-142"})
-                    self.assertEqual(related.structuredContent["pages"][0]["id"], GUIDE)
+                    args = {"reference": "nira:NIRA-142", "limit": 1}
+                    first_page = await session.call_tool("find_backlinks", args)
+                    self.assertFalse(first_page.isError, first_page.content)
+                    first_result = first_page.structuredContent
+                    self.assertEqual([page["id"] for page in first_result["pages"]], [GUIDE])
+                    self.assertTrue(first_result["has_more"])
+                    self.assertEqual(first_result["next_offset"], 1)
+                    last_page = await session.call_tool(
+                        "find_backlinks", {**args, "offset": first_result["next_offset"]},
+                    )
+                    self.assertFalse(last_page.isError, last_page.content)
+                    last = last_page.structuredContent
+                    self.assertEqual([page["id"] for page in last["pages"]], [later["id"]])
+                    self.assertFalse(last["has_more"])
+                    self.assertIsNone(last["next_offset"])
+                    invalid = await session.call_tool("find_backlinks", {"reference": "unknown"})
+                    self.assertTrue(invalid.isError)
+                    self.assertIn("INVALID_REFERENCE", invalid.content[0].text)
+                    unlisted = await session.call_tool("find_backlinks", {"reference": f"page:{other['id']}"})
+                    self.assertTrue(unlisted.isError)
+                    self.assertIn("PAGE_NOT_FOUND", unlisted.content[0].text)
                     hidden = await session.call_tool("read_page", {"id": other["id"]})
                     self.assertTrue(hidden.isError)
 

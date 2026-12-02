@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from .mariadb_store import MariaStore, term_counts
+from .mariadb_store import MariaStore, PREFIX_INDEX_VERSION, term_counts
 from .store import DATABASE_IDS, Invalid
 
 
@@ -50,6 +50,7 @@ def insert(db, table, rows):
 def copy(source, store):
     rows = snapshot(source, store.classification)
     with store.connect(mutate=True) as db:
+        prefixes = store.index_version(db) == PREFIX_INDEX_VERSION
         occupied = any(db.execute(f"SELECT 1 FROM {name} LIMIT 1").fetchone() for name in TABLES)
         if not occupied:
             insert(db, "pages", (
@@ -68,8 +69,8 @@ def copy(source, store):
                 raise Invalid(f"Verification failed for {table}. The target was not overwritten.")
         expected_terms = set()
         for key, _, title, markdown, _, _, _ in rows["pages"]:
-            title_counts = term_counts(title)
-            body_counts = term_counts(markdown)
+            title_counts = term_counts(title, prefixes=prefixes)
+            body_counts = term_counts(markdown, prefixes=prefixes)
             for token in title_counts.keys() | body_counts.keys():
                 expected_terms.add((key, token, title_counts[token], body_counts[token]))
         saved_terms = {
