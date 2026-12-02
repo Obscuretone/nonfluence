@@ -5,7 +5,8 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from .references import classify, resolve
+from .nira_hq import nira_documentation
+from .references import classify, nira_hq_reference, resolve, stable_nira_id
 from .search import search_workspace
 from .store import Invalid, page_id
 
@@ -37,26 +38,37 @@ def make_server(store, nira, *, nira_hq=None):
 
     @mcp.tool(annotations=read_only, structured_output=True)
     def find_backlinks(reference: str, limit: int = 20) -> dict[str, Any]:
-        """List pages linking to a Nonfluence page, standalone Nira ticket, Nira HQ permalink, or GitHub URL."""
-        ref = classify(reference, store.nira_url)
-        if ref is None:
-            raise Invalid("Use page:<UUID>, nira:<ticket ID or key>, a Nira HQ permalink, or a GitHub URL.")
+        """List pages linking to a page, Nira HQ key, UUID or permalink, standalone Nira ticket, or GitHub URL."""
         if not 1 <= limit <= 50:
             raise Invalid("Use a limit between 1 and 50.")
-        return {"pages": store.sources(ref.kind, ref.target_id, limit)}
+        reference = reference.strip()
+        ref = classify(reference, store.nira_url)
+        if ref and not ref.kind.startswith("nira_hq_"):
+            return {"pages": store.sources(ref.kind, ref.target_id, limit)}
+        if ref is not None:
+            refs = [ref]
+        elif store.nira_url and stable_nira_id(reference):
+            refs = [nira_hq_reference(reference, kind) for kind in ("project", "issue")]
+        elif store.nira_url and (ref := nira_hq_reference(reference)):
+            refs = [ref]
+        else:
+            raise Invalid("Use page:<UUID>, nira:<ticket>, a Nira HQ key, UUID or permalink, or a GitHub URL.")
+        return {"pages": nira_documentation(store, nira_hq, refs, limit)}
 
     if nira_hq is not None:
         @mcp.tool(annotations=read_only, structured_output=True)
         def read_nira_project(project: str) -> dict[str, Any]:
-            """Read a Nira HQ project by key or UUID, with its brief, issue counts, epics and linked documentation."""
+            """Read a Nira HQ project by key, UUID or permalink, with its brief, issue counts, epics and linked documentation."""
             record = nira_hq.project(project)
-            return {**record, "documentation": store.sources("nira_hq_project", record["id"], 50)}
+            ref = nira_hq_reference(record["id"], "project")
+            return {**record, "documentation": nira_documentation(store, nira_hq, [ref], 50)}
 
         @mcp.tool(annotations=read_only, structured_output=True)
         def read_nira_ticket(ticket: str) -> dict[str, Any]:
-            """Read a Nira HQ task, bug, research issue or epic by key or UUID, including linked documentation."""
+            """Read a Nira HQ task, bug, research issue or epic by key, UUID or permalink, including linked documentation."""
             record = nira_hq.issue(ticket)
-            return {**record, "documentation": store.sources("nira_hq_issue", record["id"], 50)}
+            ref = nira_hq_reference(record["id"], "issue")
+            return {**record, "documentation": nira_documentation(store, nira_hq, [ref], 50)}
 
     @mcp.tool(annotations=read_only, structured_output=True)
     def page_history(id: str, revision: int | None = None) -> dict[str, Any]:

@@ -165,7 +165,13 @@ function renderReferences(items) {
   };
   const states = { broken: "Broken reference", unavailable: "Unavailable", unverified: "Status unavailable" };
   const list = element("ul");
+  const shown = new Set();
   for (const ref of items) {
+    if (ref.stable_id && ref.kind.startsWith("nira_hq_")) {
+      const identity = ref.kind + ":" + ref.stable_id;
+      if (shown.has(identity)) continue;
+      shown.add(identity);
+    }
     const card = element("li", undefined, "reference-card");
     const heading = element(ref.url ? "a" : "strong", ref.title);
     if (ref.url) heading.href = ref.url;

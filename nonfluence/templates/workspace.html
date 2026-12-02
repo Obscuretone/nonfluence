@@ -7,7 +7,7 @@
   <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
   <link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='2') }}">
-  <script defer src="{{ url_for('static', filename='workspace.js', v='3') }}"></script>
+  <script defer src="{{ url_for('static', filename='workspace.js', v='4') }}"></script>
 </head>
 <body data-space="{{ 'Plugin company' if workspace_prefix and request.script_root else space }}" data-workspace-path="{{ request.script_root }}" data-write="{{ 'yes' if writable else 'no' }}">
   <header class="masthead">

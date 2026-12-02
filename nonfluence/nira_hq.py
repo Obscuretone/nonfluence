@@ -9,14 +9,9 @@ from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from uuid import UUID
 
-from .references import nira_hq_url
+from .references import nira_hq_permalink, nira_hq_reference, nira_hq_url, stable_nira_id
 from .store import Invalid, Missing
-
-
-PROJECT_KEY = re.compile(r"[A-Z][A-Z0-9_]{1,15}")
-ISSUE_KEY = re.compile(PROJECT_KEY.pattern + r"-[1-9][0-9]{0,17}")
 
 
 class DenyRedirects(HTTPRedirectHandler):
@@ -36,18 +31,17 @@ class ReadOnlyNiraHQ:
         self._headers = {'Authorization': f'Bearer {token}', 'Accept': 'application/json'}
 
     def _record(self, kind, reference):
-        try:
-            ref = str(UUID(reference))
-        except ValueError:
-            ref = reference.upper()
-            pattern = ISSUE_KEY if kind == "issues" else PROJECT_KEY
-            if not pattern.fullmatch(ref):
-                raise Invalid('Use a Nira key or stable UUID.') from None
-        request = Request(f'{self.base_url}/api/{kind}/{quote(ref, safe="")}', headers=self._headers)
+        route = {"issues": "issue", "projects": "project"}[kind]
+        reference = reference.strip()
+        ref = nira_hq_permalink(reference, self.base_url) or nira_hq_reference(reference, route)
+        if not ref or ref.kind != f"nira_hq_{route}":
+            raise Invalid("Use a Nira key, stable UUID or matching permalink.")
+        request = Request(f'{self.base_url}/api/{kind}/{quote(ref.target_id, safe="")}', headers=self._headers)
         try:
             with self._opener.open(request, timeout=3) as response:
                 record = json.load(response)
         except HTTPError as error:
+            error.close()
             if error.code == 404:
                 raise Missing('Nira record not found.') from None
             raise ConnectionError('Nira HQ returned an API error.') from None
@@ -101,11 +95,40 @@ class ReadOnlyNiraHQ:
             results = pool.map(lambda batch: self._summaries(batch, cache_window), batches)
             return {key: record for batch in results for key, record in batch}
 
+    def _lookup(self, kind, target):
+        return self.project(target) if kind == "nira_hq_project" else self.issue(target)
+
+    @lru_cache(maxsize=2048)
+    def _key_id(self, kind, key, cache_window):
+        try:
+            return stable_nira_id(self._lookup(kind, key)["id"])
+        except Missing:
+            return None
+
+    def linked_ids(self, links):
+        """Map indexed key links to stable IDs before requesting Nira summaries."""
+        if not links:
+            return {}
+        window = int(monotonic() // 30)
+
+        def identify(link):
+            kind, target = link
+            if stable_id := stable_nira_id(target):
+                return stable_id
+            try:
+                return self._key_id(kind, target, window)
+            except ConnectionError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return {link: (link[0], stable_id)
+                    for link, stable_id in zip(links, pool.map(identify, links)) if stable_id}
+
     def resolve_many(self, references):
         def resolve(reference):
             kind, target = reference
             try:
-                record = self.project(target) if kind == 'nira_hq_project' else self.issue(target)
+                record = self._lookup(kind, target)
             except Missing:
                 return {'state': 'broken'}
             except ConnectionError:
@@ -117,3 +140,32 @@ class ReadOnlyNiraHQ:
         batch = list(dict.fromkeys(references))[:16]
         with ThreadPoolExecutor(max_workers=8) as pool:
             return dict(zip(batch, pool.map(resolve, batch)))
+
+
+def linked_nira_ids(store, nira_hq, *, kind=None):
+    """Map only links in the active space to their current record identities."""
+    targets = store.linked_nira_targets()
+    stable, keys = {}, []
+    for link in targets:
+        if kind and link[0] != kind:
+            continue
+        if stable_nira_id(link[1]):
+            stable[link] = link
+        else:
+            keys.append(link)
+    if nira_hq is not None and keys:
+        stable.update(nira_hq.linked_ids(keys))
+    return stable
+
+
+def nira_documentation(store, nira_hq, references, limit):
+    """Find source pages across equivalent spellings, retaining literal matches during an outage."""
+    raw = {(ref.kind, ref.target_id) for ref in references}
+    identities = {link for link in raw if stable_nira_id(link[1])}
+    if nira_hq is not None:
+        identities.update(nira_hq.linked_ids(sorted(raw - identities)).values())
+    if identities:
+        kind = next(iter(identities))[0] if len(identities) == 1 else None
+        linked = linked_nira_ids(store, nira_hq, kind=kind)
+        raw.update(link for link, identity in linked.items() if identity in identities)
+    return store.linked_nira_pages(sorted(raw), limit)

@@ -214,6 +214,22 @@ class Store:
             )
             return [(row["kind"], row["target_id"]) for row in rows]
 
+    def linked_nira_pages(self, targets, limit):
+        if not targets:
+            return []
+        pairs = ", ".join("(?, ?)" for _ in targets)
+        params = (self.space, *(value for target in targets for value in target), limit)
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                f"""
+                SELECT DISTINCT p.id, p.title, p.parent_id, p.revision, p.updated_at
+                FROM page_references r JOIN pages p ON p.id = r.source_id
+                WHERE p.space = ? AND (r.kind, r.target_id) IN ({pairs})
+                ORDER BY p.title COLLATE NOCASE, p.id LIMIT ?
+                """,
+                params,
+            )]
+
     def list_pages(self):
         with self.connect() as db:
             return [dict(row) for row in db.execute(

@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import UUID
 
 from markdown_it import MarkdownIt
@@ -10,7 +10,9 @@ from markdown_it import MarkdownIt
 
 MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
 NIRA_KEY = re.compile(r"(?:[A-Za-z][A-Za-z0-9_-]*-)?[1-9][0-9]{0,17}\Z")
-NIRA_HQ_PATH = re.compile(r"/browse/(project|issue)/([0-9a-fA-F-]{36})\Z")
+PROJECT_KEY = re.compile(r"[A-Z][A-Z0-9_]{1,15}", re.ASCII | re.IGNORECASE)
+ISSUE_KEY = re.compile(PROJECT_KEY.pattern + r"-[0-9]{1,9}", PROJECT_KEY.flags)
+NIRA_HQ_PATH = re.compile(r"/browse/(?:(project|issue)/)?([A-Za-z0-9_-]+)/?")
 GITHUB = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)"
     r"(?:(/issues/|/pull/)([1-9][0-9]*)|/commit/([0-9a-fA-F]{7,40}))?/?(?:#[^\s]*)?\Z"
@@ -41,6 +43,44 @@ def nira_hq_url(value):
     return url
 
 
+def stable_nira_id(value):
+    try:
+        return str(UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def nira_hq_reference(value, kind=None):
+    """Normalize a typed UUID or a Nira key, inferring the kind for short links."""
+    if stable_id := stable_nira_id(value):
+        return Reference(f"nira_hq_{kind}", stable_id) if kind else None
+    if kind in (None, "issue") and ISSUE_KEY.fullmatch(value):
+        project, number = value.upper().split("-")
+        return Reference("nira_hq_issue", f"{project}-{int(number)}")
+    if kind in (None, "project") and PROJECT_KEY.fullmatch(value):
+        return Reference("nira_hq_project", value.upper())
+    return None
+
+
+def nira_hq_permalink(href, nira_url):
+    if not nira_url:
+        return None
+    base = urlsplit(nira_url)
+    try:
+        url = urlsplit(href)
+    except ValueError:
+        return None
+    if (url.scheme != base.scheme or url.netloc.lower() != base.netloc.lower()
+            or not url.path.startswith(base.path)):
+        return None
+    route = NIRA_HQ_PATH.fullmatch(url.path[len(base.path):])
+    return nira_hq_reference(route[2], route[1]) if route else None
+
+
+def nira_hq_url_for(base, kind, target):
+    return f"{base}/browse/{kind.removeprefix('nira_hq_')}/{target}"
+
+
 def classify(href, nira_url=None):
     if href.startswith(("page:", "/pages/")):
         _, _, target = href.partition(":" if href.startswith("page:") else "/pages/")
@@ -52,13 +92,8 @@ def classify(href, nira_url=None):
         target = nira_key(href.removeprefix("nira:"))
         if target is not None:
             return Reference("nira", target)
-    hq = NIRA_HQ_PATH.fullmatch(href.removeprefix(nira_url)) if nira_url and href.startswith(nira_url) else None
-    if hq:
-        kind, target = hq.groups()
-        try:
-            return Reference(f"nira_hq_{kind}", str(UUID(target)))
-        except ValueError:
-            return None
+    if hq := nira_hq_permalink(href, nira_url):
+        return hq
     github = GITHUB.fullmatch(href)
     if github:
         owner, repo, route, number, commit = github.groups()
@@ -113,7 +148,10 @@ def render(markdown, resolved=(), *, page_prefix="", nira_url=None):
             continue
         detail = links.get((ref.kind, ref.target_id), {})
         resolved_url = detail.get("url")
-        if resolved_url:
+        if resolved_url and ref.kind.startswith("nira_hq_"):
+            original = urlsplit(href)
+            url = urlunsplit(urlsplit(resolved_url)._replace(query=original.query, fragment=original.fragment))
+        elif resolved_url:
             url = resolved_url
         elif ref.kind == "page" and detail.get("state") != "broken":
             url = f"/pages/{ref.target_id}"
@@ -171,7 +209,10 @@ def resolve(rows, nira=None, nira_hq=None, *, nira_url=None):
         elif kind.startswith("nira_hq_"):
             details = {"state": "unavailable", "provider": "nira-hq", **hq_details.get((kind, target), {})}
             if nira_url and details["state"] != "broken":
-                details["url"] = f"{nira_url}/browse/{kind.removeprefix('nira_hq_')}/{target}"
+                destination = target
+                if not stable_nira_id(target) and details["state"] == "resolved":
+                    destination = details["display_key"]
+                details["url"] = nira_hq_url_for(nira_url, kind, destination)
         else:
             details = {"state": "unverified", "url": f"https://github.com/{quote(target, safe='/')}"}
         result.append({
