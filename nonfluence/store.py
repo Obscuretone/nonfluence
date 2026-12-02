@@ -152,7 +152,7 @@ class Store:
             raise Missing("Page not found in this space.")
         return row
 
-    def _sources(self, db, kind, target, limit=None):
+    def _sources(self, db, kind, target, limit=None, *, offset=0):
         sql = """
             SELECT p.id, p.title, p.parent_id, p.revision, p.updated_at
             FROM page_references r JOIN pages p ON p.id = r.source_id
@@ -161,15 +161,15 @@ class Store:
         """
         params = (self.space, kind, target)
         if limit is not None:
-            sql += " LIMIT ?"
-            params += (limit,)
+            sql += " LIMIT ? OFFSET ?"
+            params += (limit, offset)
         return [dict(row) for row in db.execute(sql, params)]
 
-    def sources(self, kind, target, limit):
+    def sources(self, kind, target, limit, *, offset=0):
         with self.connect() as db:
             if kind == "page":
                 self._get(db, target)
-            return self._sources(db, kind, target, limit)
+            return self._sources(db, kind, target, limit, offset=offset)
 
     def list_pages(self):
         with self.connect() as db:

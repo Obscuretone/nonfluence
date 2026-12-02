@@ -1,12 +1,14 @@
 """MCP tools on the official SDK's local stdio transport."""
 
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from .references import classify, resolve
-from .store import Invalid, page_id
+from .store import Invalid, Missing, page_id
 
 
 def make_server(store, nira, *, nira_hq=None):
@@ -35,14 +37,33 @@ def make_server(store, nira, *, nira_hq=None):
         return {**page, "references": resolve(refs, nira, nira_hq, nira_url=store.nira_url)}
 
     @mcp.tool(annotations=read_only, structured_output=True)
-    def find_backlinks(reference: str, limit: int = 20) -> dict[str, Any]:
-        """List pages linking to a Nonfluence page, standalone Nira ticket, Nira HQ permalink, or GitHub URL."""
+    def find_backlinks(
+        reference: str,
+        limit: Annotated[int, Field(ge=1, le=50)] = 20,
+        offset: Annotated[int, Field(ge=0, le=2**63 - 1)] = 0,
+    ) -> dict[str, Any]:
+        """List pages in this space linking to a page, Nira record or GitHub URL.
+
+        Use page:<UUID>, nira:<ticket ID or key>, a Nira HQ permalink or a GitHub URL.
+        Results are ordered by title then page UUID. Reuse the reference and limit
+        with next_offset to continue when has_more is true.
+        """
         ref = classify(reference, store.nira_url)
         if ref is None:
-            raise Invalid("Use page:<UUID>, nira:<ticket ID or key>, a Nira HQ permalink, or a GitHub URL.")
-        if not 1 <= limit <= 50:
-            raise Invalid("Use a limit between 1 and 50.")
-        return {"pages": store.sources(ref.kind, ref.target_id, limit)}
+            raise ToolError(
+                "INVALID_REFERENCE. Use page:<UUID>, nira:<ticket ID or key>, "
+                "a Nira HQ permalink or a GitHub URL."
+            )
+        try:
+            pages = store.sources(ref.kind, ref.target_id, limit + 1, offset=offset)
+        except Missing as error:
+            raise ToolError("PAGE_NOT_FOUND. Use a page UUID visible in this space.") from error
+        has_more = len(pages) > limit
+        return {
+            "pages": pages[:limit],
+            "has_more": has_more,
+            "next_offset": offset + limit if has_more else None,
+        }
 
     if nira_hq is not None:
         @mcp.tool(annotations=read_only, structured_output=True)
