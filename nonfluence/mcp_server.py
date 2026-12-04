@@ -1,8 +1,9 @@
-"""MCP tools on the official SDK's local stdio transport."""
+"""MCP tools shared by the local and hosted transports."""
 
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 from .nira_hq import nira_documentation
@@ -11,12 +12,18 @@ from .search import search_workspace
 from .store import Invalid, page_id
 
 
-def make_server(store, nira, *, nira_hq=None):
+def make_server(store, nira, *, nira_hq=None, http_host=None):
     if store.classification != "private":
         raise PermissionError("The MCP server only opens private workspaces.")
     mcp = FastMCP(
         "Nonfluence",
         instructions=f"This connection is scoped to the '{store.space}' documentation space.",
+        streamable_http_path="/mcp/",
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(
+            allowed_hosts=[http_host], allowed_origins=[f"https://{http_host}"],
+        ) if http_host else None,
     )
     read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 

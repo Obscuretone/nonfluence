@@ -76,7 +76,7 @@ The service account owns the socket and its parent directory. Each client has it
 uv run --locked --with pytest python -m pytest -q
 ~~~
 
-The tests exercise actual stdio MCP connections with read and write scopes, concurrent saves and retries, stable links through renames and moves, backlinks, HTML handling, search, the local browser API, and a committed Nira status change in a disposable database.
+The tests exercise stdio and HTTP MCP connections with read and write scopes, bearer revocation, concurrent saves and retries, stable links through renames and moves, backlinks, HTML handling, search, the local browser API, and a committed Nira status change in a disposable database.
 
 ## Standalone owner signup
 
@@ -115,7 +115,18 @@ The hosted site keeps pages, revisions, backlinks, search terms, request IDs and
 
 On the personal hosted site, `--plugins-mariadb-config /path/to/company-database.json` adds a Plugin company entry to the sidebar space switcher. Supply a separate MariaDB database with the private workspace schema, using a local database account available to the hosted process. Both spaces use the site's owner sign-in. Page browsing, editing, and search use the selected space's database.
 
-On the VPS, the following command opens the deployed `personal` space through stdio. Run it in an authorized SSH session or pass it as the SSH remote command in the MCP client's configuration.
+Connect hosted MCP clients to `https://docs.obscuretone.com/mcp/` using Streamable HTTP and an `Authorization: Bearer <token>` header. Issue a separate credential for each client. The read scope is the default. Use `--scope write` only for integrations that create and edit pages. Both scopes are restricted to the configured private space.
+
+The `nonfluence-mcp-https` unit serves the HTTPS proxy over a restricted Unix socket. Install it with a release accessible at `/srv/nonfluence/mcp-https` and load the `/mcp/` route from `deploy/docs.nginx.conf`. Initialize a credential before starting the unit. On the host, run the following as an administrator from that release and capture the one-time output directly in the client's secret store.
+
+~~~sh
+sudo /srv/nonfluence/venv/bin/python -m nonfluence.mcp_tokens \
+  --credentials /var/lib/nonfluence/mcp-credentials.json issue CLIENT_NAME
+~~~
+
+To revoke access, run the same command with `revoke CLIENT_NAME` in place of `issue CLIENT_NAME`. Workers check the digest file on each request, so existing clients lose access immediately without a restart. Keep the root-owned file readable to the Nonfluence service group and include it in the private host backup.
+
+For local troubleshooting on the VPS, the following command opens the deployed `personal` space through stdio.
 
 ~~~sh
 cd /srv/nonfluence/current
@@ -123,7 +134,7 @@ sudo -n -u nonfluence /srv/nonfluence/venv/bin/python -B -m nonfluence \
   --mariadb-config /var/lib/nonfluence/mariadb.json --space personal mcp
 ~~~
 
-Append `--write` to enable article writes. The VPS uses the host's existing SSH trust and keeps the MCP transport private.
+Append `--write` to enable article writes.
 
 Previously saved MCP launchers that name the exact old hosted SQLite path require the hosted MariaDB configuration. Use a separate path for isolated SQLite recovery or local demos.
 
