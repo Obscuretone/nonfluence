@@ -270,7 +270,9 @@ class NonfluenceTests(unittest.TestCase):
         self.assertEqual(readonly.post("/api/pages", json={"title": "No", "markdown": ""}, headers=origin).status_code, 403)
 
     def test_real_stdio_mcp(self):
-        other = Store(self.path, "private", write=True).create("Secret title", "Never searchable")
+        link = "[Related issue](nira:NIRA-142)"
+        later = self.store.create("Zebra fixture", link)
+        other = Store(self.path, "private", write=True).create("Secret title", f"Never searchable. {link}")
 
         async def exercise():
             base = ["-B", "-m", "nonfluence", "--db", str(self.path), "--fixture-nira", "mcp"]
@@ -286,8 +288,27 @@ class NonfluenceTests(unittest.TestCase):
                     read = await session.call_tool("read_page", {"id": GUIDE})
                     self.assertFalse(read.isError, read.content)
                     self.assertEqual(read.structuredContent["references"][1]["status"], "In progress")
-                    related = await session.call_tool("find_backlinks", {"reference": "nira:NIRA-142"})
-                    self.assertEqual(related.structuredContent["pages"][0]["id"], GUIDE)
+                    args = {"reference": "nira:NIRA-142", "limit": 1}
+                    first_page = await session.call_tool("find_backlinks", args)
+                    self.assertFalse(first_page.isError, first_page.content)
+                    first_result = first_page.structuredContent
+                    self.assertEqual([page["id"] for page in first_result["pages"]], [GUIDE])
+                    self.assertTrue(first_result["has_more"])
+                    self.assertEqual(first_result["next_offset"], 1)
+                    last_page = await session.call_tool(
+                        "find_backlinks", {**args, "offset": first_result["next_offset"]},
+                    )
+                    self.assertFalse(last_page.isError, last_page.content)
+                    last = last_page.structuredContent
+                    self.assertEqual([page["id"] for page in last["pages"]], [later["id"]])
+                    self.assertFalse(last["has_more"])
+                    self.assertIsNone(last["next_offset"])
+                    invalid = await session.call_tool("find_backlinks", {"reference": "unknown"})
+                    self.assertTrue(invalid.isError)
+                    self.assertIn("INVALID_REFERENCE", invalid.content[0].text)
+                    unlisted = await session.call_tool("find_backlinks", {"reference": f"page:{other['id']}"})
+                    self.assertTrue(unlisted.isError)
+                    self.assertIn("PAGE_NOT_FOUND", unlisted.content[0].text)
                     hidden = await session.call_tool("read_page", {"id": other["id"]})
                     self.assertTrue(hidden.isError)
 

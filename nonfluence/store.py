@@ -182,7 +182,7 @@ class Store:
             raise Missing("Page not found in this space.")
         return row
 
-    def _sources(self, db, kind, target, limit=None):
+    def _sources(self, db, kind, target, limit=None, *, offset=0):
         sql = """
             SELECT p.id, p.title, p.parent_id, p.revision, p.updated_at
             FROM page_references r JOIN pages p ON p.id = r.source_id
@@ -191,15 +191,15 @@ class Store:
         """
         params = (self.space, kind, target)
         if limit is not None:
-            sql += " LIMIT ?"
-            params += (limit,)
+            sql += " LIMIT ? OFFSET ?"
+            params += (limit, offset)
         return [dict(row) for row in db.execute(sql, params)]
 
-    def sources(self, kind, target, limit):
+    def sources(self, kind, target, limit, *, offset=0):
         with self.connect() as db:
             if kind == "page":
                 self._get(db, target)
-            return self._sources(db, kind, target, limit)
+            return self._sources(db, kind, target, limit, offset=offset)
 
     def linked_nira_targets(self):
         with self.connect() as db:
@@ -214,18 +214,18 @@ class Store:
             )
             return [(row["kind"], row["target_id"]) for row in rows]
 
-    def linked_nira_pages(self, targets, limit):
+    def linked_nira_pages(self, targets, limit, *, offset=0):
         if not targets:
             return []
         pairs = ", ".join("(?, ?)" for _ in targets)
-        params = (self.space, *(value for target in targets for value in target), limit)
+        params = (self.space, *(value for target in targets for value in target), limit, offset)
         with self.connect() as db:
             return [dict(row) for row in db.execute(
                 f"""
                 SELECT DISTINCT p.id, p.title, p.parent_id, p.revision, p.updated_at
                 FROM page_references r JOIN pages p ON p.id = r.source_id
                 WHERE p.space = ? AND (r.kind, r.target_id) IN ({pairs})
-                ORDER BY p.title COLLATE NOCASE, p.id LIMIT ?
+                ORDER BY p.title COLLATE NOCASE, p.id LIMIT ? OFFSET ?
                 """,
                 params,
             )]

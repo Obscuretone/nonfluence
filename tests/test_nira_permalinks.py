@@ -119,6 +119,11 @@ class NiraPermalinkTests(unittest.TestCase):
             with self.subTest(reference=reference):
                 self.assertEqual(self.backlinks(reference), [self.key_page["id"], self.uuid_page["id"]])
                 self.assertEqual(self.backlinks(reference, 1), [self.key_page["id"]])
+        first = self.tool("find_backlinks", reference="rustclient-12", limit=1)
+        self.assertTrue(first["has_more"])
+        last = self.tool("find_backlinks", reference=self.issue_url, limit=1, offset=first["next_offset"])
+        self.assertEqual([page["id"] for page in last["pages"]], [self.uuid_page["id"]])
+        self.assertFalse(last["has_more"])
         self.store.update(self.key_page["id"], 1, self.key_page["title"], "Readable links removed.")
         self.assertEqual(self.backlinks("KRAKEN-12"), [self.uuid_page["id"]])
 

@@ -158,7 +158,7 @@ def linked_nira_ids(store, nira_hq, *, kind=None):
     return stable
 
 
-def nira_documentation(store, nira_hq, references, limit):
+def nira_documentation(store, nira_hq, references, limit, *, offset=0):
     """Find source pages across equivalent spellings, retaining literal matches during an outage."""
     raw = {(ref.kind, ref.target_id) for ref in references}
     identities = {link for link in raw if stable_nira_id(link[1])}
@@ -168,4 +168,4 @@ def nira_documentation(store, nira_hq, references, limit):
         kind = next(iter(identities))[0] if len(identities) == 1 else None
         linked = linked_nira_ids(store, nira_hq, kind=kind)
         raw.update(link for link, identity in linked.items() if identity in identities)
-    return store.linked_nira_pages(sorted(raw), limit)
+    return store.linked_nira_pages(sorted(raw), limit, offset=offset)
