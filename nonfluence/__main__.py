@@ -8,7 +8,7 @@ from pathlib import Path
 from .nira import ReadOnlyNira
 from .nira_hq import ReadOnlyNiraHQ
 from .references import FixtureNira, nira_hq_url
-from .storage import open_store
+from .storage import HOSTED_CONFIG, HOSTED_SQLITE, open_store
 
 
 GUIDE = "256e0c86-8e31-4f37-9e0b-f66d4d428e12"
@@ -85,6 +85,10 @@ def main():
         parser.error("Choose a different database for Nonfluence.")
     if args.command == "seed" and args.space != "personal":
         parser.error("The fixture pages use the personal space.")
+    if args.command == "mcp" and args.unix_socket is None:
+        path = (args.mariadb_config or args.db).expanduser().resolve()
+        if path in (HOSTED_CONFIG, HOSTED_SQLITE):
+            parser.error("Use HTTPS MCP or the shared Unix socket for the hosted workspace.")
     write = args.command == "seed" or (
         args.command == "serve" and not args.read_only
     ) or (args.command == "mcp" and args.write)

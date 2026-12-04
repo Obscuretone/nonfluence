@@ -19,28 +19,51 @@ class SocketOutput:
         await self.writer.drain()
 
 
-async def serve_unix(server, path):
+async def read_lines(reader, idle_timeout):
+    while True:
+        try:
+            line = await asyncio.wait_for(reader.readline(), idle_timeout)
+        except TimeoutError:
+            return
+        if not line:
+            return
+        yield line
+
+
+async def serve_unix(server, path, *, max_connections=12, idle_timeout=30 * 60):
     directory = path.parent.stat()
     if directory.st_uid != os.geteuid() or directory.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
         raise PermissionError("The MCP socket directory must be private to the server account.")
     # FastMCP uses this same SDK server for its built-in stdio transport.
     protocol = server._mcp_server
     initialization = protocol.create_initialization_options()
+    active = 0
 
     async def handle_connection(reader, writer):
+        nonlocal active
+        if active >= max_connections:
+            writer.close()
+            return
+        active += 1
         try:
-            async with stdio_server(stdin=reader, stdout=SocketOutput(writer)) as (incoming, outgoing):
+            async with stdio_server(
+                stdin=read_lines(reader, idle_timeout), stdout=SocketOutput(writer),
+            ) as (incoming, outgoing):
                 await protocol.run(incoming, outgoing, initialization)
         except* (ConnectionError, BrokenResourceError, ValueError):
             pass
         finally:
             writer.close()
             try:
-                await writer.wait_closed()
-            except ConnectionError:
-                pass
+                await asyncio.wait_for(writer.wait_closed(), timeout=5)
+            except (ConnectionError, TimeoutError):
+                writer.transport.abort()
+            finally:
+                active -= 1
 
-    listener = await asyncio.start_unix_server(handle_connection, path, limit=16 * 1024 * 1024)
+    listener = await asyncio.start_unix_server(
+        handle_connection, path, limit=2 * 1024 * 1024, backlog=max_connections,
+    )
     try:
         path.chmod(0o600)
         async with listener:

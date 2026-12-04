@@ -126,17 +126,7 @@ sudo /srv/nonfluence/venv/bin/python -m nonfluence.mcp_tokens \
 
 To revoke access, run the same command with `revoke CLIENT_NAME` in place of `issue CLIENT_NAME`. Workers check the digest file on each request, so existing clients lose access immediately without a restart. Keep the root-owned file readable to the Nonfluence service group and include it in the private host backup.
 
-For local troubleshooting on the VPS, the following command opens the deployed `personal` space through stdio.
-
-~~~sh
-cd /srv/nonfluence/current
-sudo -n -u nonfluence /srv/nonfluence/venv/bin/python -B -m nonfluence \
-  --mariadb-config /var/lib/nonfluence/mariadb.json --space personal mcp
-~~~
-
-Append `--write` to enable article writes.
-
-Previously saved MCP launchers that name the exact old hosted SQLite path require the hosted MariaDB configuration. Use a separate path for isolated SQLite recovery or local demos.
+Use scoped HTTPS for troubleshooting the hosted workspace. The shared Unix socket also supports trusted local writers. It accepts up to 12 sessions and closes connections after 30 minutes without input. Update any saved launchers that still start a standalone stdio process against the hosted database. Use a separate database for local demos or isolated SQLite recovery.
 
 Back up the `nonfluence` schema with the other MariaDB application databases. Restore into an isolated database and compare page and revision counts, stable IDs, search and backlink results before cutover. The schema is in `nonfluence/mariadb_schema.sql`. To import an older SQLite workspace, apply the schema to an empty destination, create its private classification metadata, then run `python -m nonfluence.migrate_mariadb --sqlite <snapshot> --mariadb-config <config>`. The importer verifies pages, history, links, and the rebuilt search index before committing. Clear the restored `owner_sessions` table before exposing a native MariaDB restore so sessions from the snapshot cannot resume.
 
